@@ -1,11 +1,75 @@
 # portal-dashboards
 
+A per-client dashboard portal. Each client's users sign in and see **only** the dashboards an
+administrator has granted them.
+
+- **Admin** (the internal team): registers clients, users, data and dashboards, and is the **only**
+  role that grants access.
+- **Viewer** (a client's user): sees only what was granted to them.
+
+## How access is enforced
+
+- **In the database:** a grant can only link a user and a dashboard **of the same client**
+  (composite foreign keys on `acessos`). A viewer always belongs to a client; an admin never does.
+- **On the server, on every request:**
+  - Without a valid session, nothing but the login page opens.
+  - The session is checked against the database, so a deactivated user or client loses access at once.
+  - Every admin action starts with `requireAdmin()`.
+  - A dashboard the user has no grant for answers 404, so its existence isn't revealed.
+  - A user with a temporary password can only reach the change-password page.
+- **Login rate limit:** 5 failures per e-mail or 20 per IP in 15 minutes block further attempts (even
+  with the right password) until the window passes. It is counted from the audit table, so it holds
+  across server instances.
+- **Signed Metabase embeds:**
+  - Each view gets a link that expires in 10 minutes, with the client locked in the token, so one
+    Metabase dashboard serves every client and each user sees only their own client's data.
+  - Tested with Metabase v0.65.3: a token without the client is refused, and changing the client in
+    the embed URL returns 400.
+
+There are three dashboard types:
+- `interno`: charts the portal draws from the client's dataset.
+- `metabase`: a signed embed.
+- `iframe`: an external URL, such as Looker Studio or Grafana.
+
+Every login, grant, revocation and dashboard view goes to an audit table.
+
+## Run it
+
+Needs Node.js 20+ and Docker.
+
+```bash
+npm install
+cp .env.example .env        # set SESSION_SECRET, ADMIN_EMAIL and ADMIN_PASSWORD
+npm run db:up               # PostgreSQL on localhost:5433 (docker compose)
+npm run db:setup            # apply db/migrations
+npm run db:seed             # an admin and 2 demo clients (synthetic prices)
+npm run dev                 # http://localhost:3000
+```
+
+The whole stack also runs with `docker compose --profile app up -d --build`: Postgres, migrations,
+the portal, and Metabase if you want it. "Rodando tudo com Docker" below has the details.
+
+## Tests and CI
+
+- `npm test` runs the unit tests and the database rules: cross-client constraints, who sees which
+  dashboard, and the login limit.
+- `npm run test:e2e` checks every user against every dashboard and admin page over HTTP, against a
+  running server.
+- GitHub Actions runs the type check and the tests on every push and pull request, with a Postgres
+  service. On `main` it also publishes the portal image to `ghcr.io/pedrororo/portal-dashboards`.
+
+Stack: Next.js (TypeScript) · PostgreSQL · Metabase · Chart.js · Docker Compose · GitHub Actions.
+
+---
+
+## Documentação em português
+
 Portal de dashboards por cliente. Cada cliente entra e vê **só** os dashboards que o administrador liberou para ele.
 
 - **Admin** (equipe): cadastra clientes, usuários, dados e dashboards, e é o **único** que concede acesso.
 - **Viewer** (usuário do cliente): vê apenas o que foi concedido a ele.
 
-## Como funciona
+### Como funciona
 
 ```
 clientes ──< usuarios          (viewer pertence a um cliente; admin não)
@@ -28,7 +92,7 @@ Regras garantidas pelo servidor em toda requisição:
 - dashboard sem acesso responde 404 (não revela que existe);
 - quem está com senha temporária só consegue acessar a tela de troca de senha.
 
-### Login e senhas
+#### Login e senhas
 
 - **Limite de tentativas:** 5 falhas por e-mail ou 20 por IP em 15 minutos bloqueiam novas tentativas
   (inclusive com a senha certa) até a janela passar. A contagem usa a tabela de auditoria, então vale
@@ -37,7 +101,7 @@ Regras garantidas pelo servidor em toda requisição:
   Com SMTP configurado ela vai por e-mail; sem SMTP aparece uma vez na tela para o admin repassar.
 - **Troca obrigatória:** no primeiro login com a senha temporária o usuário precisa escolher a própria senha.
 
-### Tipos de dashboard
+#### Tipos de dashboard
 
 | Tipo | Como funciona | Segurança |
 |---|---|---|
@@ -54,7 +118,7 @@ cliente pela URL do embed devolve erro 400.
 Para crescer depois (ex.: Power BI Embedded), basta um novo `tipo` que gere a URL/token **no servidor**
 depois da checagem de acesso, como o `metabase` faz em `src/lib/metabase.ts` — o modelo de acessos não muda.
 
-## Rodando localmente
+### Rodando localmente
 
 Requer Node.js 20+ e Docker.
 
@@ -72,7 +136,7 @@ O seed imprime as senhas dos usuários de demonstração. Cada usuário pode tro
 Para mudar o banco, crie um novo arquivo numerado em `db/migrations/` (ex.: `003_....sql`); o `db:setup`
 aplica só as que ainda não rodaram.
 
-## Rodando tudo com Docker
+### Rodando tudo com Docker
 
 O mesmo `docker-compose.yml` sobe o banco, as migrations, o portal e (opcional) o Metabase:
 
@@ -90,7 +154,7 @@ docker compose --profile metabase up -d                # Metabase em http://loca
 - O Metabase guarda a própria configuração (H2) no volume `metabase-data`. Para produção, use Postgres
   (`MB_DB_TYPE=postgres` e `MB_DB_*`).
 
-## Testes
+### Testes
 
 ```bash
 npm test                                  # unidade + regras no banco (cria/recria o banco portal_test)
@@ -104,7 +168,7 @@ BASE_URL=http://localhost:3000 npm run test:e2e   # matriz de acesso via HTTP co
 No GitHub, `.github/workflows/ci.yml` roda tipos e testes a cada push/PR (com um Postgres de serviço) e, na `main`,
 publica a imagem do portal em `ghcr.io/pedrororo/portal-dashboards` com as tags `<commit>` e `latest`.
 
-## Fluxo do admin
+### Fluxo do admin
 
 1. **Clientes → Novo cliente**
 2. No cliente: **Criar usuário** (a senha temporária vai por e-mail; sem SMTP aparece uma vez na tela)
@@ -114,7 +178,7 @@ publica a imagem do portal em `ghcr.io/pedrororo/portal-dashboards` com as tags 
 
 Tudo fica registrado em **Auditoria**.
 
-## Estrutura
+### Estrutura
 
 ```
 db/migrations/                        tabelas e restrições (aplicadas em ordem)
@@ -138,7 +202,7 @@ src/app/
   (app)/conta/                        trocar a própria senha
 ```
 
-## Próximos passos sugeridos
+### Próximos passos sugeridos
 
 - Tipo `powerbi` com embed token (Power BI Embedded), no mesmo molde do `metabase`
 - Admin poder desbloquear um login antes da janela de 15 minutos
